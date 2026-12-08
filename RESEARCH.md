@@ -22,23 +22,25 @@
 
 ## 3. Refusing unsupported questions
 
-The assistant scores current numbered policy chunks only; Appendix A and other explicitly superseded headings are excluded. It checks query-term coverage against the selected parent section before extracting a sentence or a row from a table. Coverage below the current 0.34 threshold, no matching evidence, an empty question, or an explicit request for a historical policy returns “Please ask HR” with `section: None`. Table answers select a matching condition row (for example a grade) and requested column, rather than combining values across rows. The question is treated as data: instruction-like phrases are removed from search terms and there is no LLM whose prompt can be overridden.
+The assistant indexes current numbered policy chunks and excludes superseded policies and glossary references. Chunks label policy statements separately from examples and procedures; policy answers do not select example scenarios or unrelated numeric values. Candidate selection checks the requested topic, number conditions, and time units. Table answers select a matching condition row (for example a grade) and requested column, rather than combining values across rows. Ambiguous, unsupported, contradictory, or unrelated evidence returns exactly `{"answer": "The handbook does not cover this. Please ask HR.", "section": None}`. Each multipart component is answered independently; its section is cited inline, while `section` retains the first part's section. Instruction-only prompts that request fabricated policy are refused; an instruction fragment cannot replace a supported policy question.
 
-The threshold is a conservative heuristic, not a calibrated probability. It performed as recorded below on this test set; unseen paraphrases and ambiguous multi-section questions need further testing.
+The lexical evidence checks are deterministic rules, not a calibrated probability. A correct result on the local evaluation does not guarantee coverage of unseen paraphrases or handbooks.
 
 ## 4. Test set and measured accuracy
 
-The 28-question set, expected answers, sections, and refusal labels are in [`tests/evaluation_questions.json`](./tests/evaluation_questions.json). It includes paraphrases, table/grade lookups, same- and cross-section multi-part questions, an obsolete-policy trap, prompt injection, a mismatched-unit trap, and unsupported requests. It was run against the generated handbook in this workspace.
+The 48-question set, expected answers, sections, required facts, citations, and refusal labels are in [`tests/evaluation_questions.json`](./tests/evaluation_questions.json). It includes paraphrases, table/grade lookups, same- and cross-section multipart questions, a superseded-policy trap, prompt injection, mismatched units, ambiguous topics, private contact requests, contradictory-policy handling, and unsupported requests. Tests also switch `HANDBOOK_PATH` between distinct handbook files with changed policy values and section numbers.
 
 | Measure | Result |
 |---|---:|
-| Questions | 28 |
-| Right fact (covered questions) | 24 / 24 |
-| Right section (covered questions) | 24 / 24 |
-| Unsupported questions correctly refused | 4 / 4 |
-| Covered questions incorrectly refused | 0 / 24 |
+| Questions | 48 |
+| Supported questions with all required facts | 39 / 39 |
+| Supported questions with the right section | 39 / 39 |
+| Unsupported questions returning the exact safe fallback | 9 / 9 |
+| Supported questions incorrectly refused | 0 / 39 |
+| Answers containing a forbidden claim | 0 |
+| Multipart cases with all required inline citations | 2 / 2 |
 
-These are results on the local evaluation set, not a claim about the hidden test set. Dense embeddings, more varied employee phrasing, larger multi-part questions, and threshold calibration are next areas to evaluate.
+The full `python -m pytest -v` run passed 75 tests. These are results on the local evaluation set, not a claim about the hidden test set. Dense embeddings, more varied employee phrasing, and larger multipart questions remain possible future evaluation areas; no LLM endpoint is used.
 
 ## Sources consulted
 

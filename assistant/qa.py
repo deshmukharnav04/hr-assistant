@@ -17,11 +17,25 @@ from assistant.retrieval import SearchResult, query_terms, retrieve, terms
 
 ROOT = Path(__file__).resolve().parents[1]
 _LOGGER = logging.getLogger(__name__)
-_MIN_EVIDENCE_COVERAGE = 0.34
 _MAX_ANSWER_LENGTH = 800
+_SAFE_FALLBACK_ANSWER = "The handbook does not cover this. Please ask HR."
 _MONTH_NAMES = {
     "january", "february", "march", "april", "may", "june",
     "july", "august", "september", "october", "november", "december",
+}
+_GENERIC_QUERY_TERMS = {
+    "allow", "available", "benefit", "company", "day", "employee", "exact",
+    "daily", "free", "get", "happen", "if", "leave", "many", "maximum",
+    "mention", "much", "number", "office", "off", "particular", "pay",
+    "policy", "rate", "take", "up", "using", "work",
+}
+_LEAVE_TYPES = {
+    "annual", "bereavement", "casual", "earn", "earned", "maternity", "marriage",
+    "personal", "paternity", "sick", "unpaid", "year",
+}
+_PERIOD_TERMS = {"day", "hour", "month", "night", "week", "year"}
+_WEEKDAYS = {
+    "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
 }
 
 
@@ -97,58 +111,92 @@ def _table_answer(text: str, query_terms: set[str]) -> str | None:
     return f"{label}: {header} — {value}."
 
 
-def _best_text_answer(text: str, query_terms: set[str], question: str) -> str | None:
-    if answer := _table_answer(text, query_terms):
-        return answer
+def _anchor_terms(question: str, abbreviations: dict[str, str]) -> set[str]:
+    return {
+        term
+        for term in query_terms(question, abbreviations)
+        if term not in _GENERIC_QUERY_TERMS and term not in _PERIOD_TERMS
+    }
 
-    non_table_text = re.sub(r"(?m)^\s*\|.*\|\s*$", "", text)
-    paragraphs = [
-        part.strip()
-        for part in re.split(r"\n\s*\n", non_table_text)
-        if part.strip()
-    ]
-    sentences: list[str] = []
-    for paragraph in paragraphs:
-        sentences.extend(
-            sentence.strip()
-            for sentence in re.split(r"(?<=[.!?])\s+", paragraph)
-            if sentence.strip()
+
+def _asks_for_procedure(question: str) -> bool:
+    return bool(
+        re.search(
+            r"\b(?:steps?|procedure|how (?:to|do i|can i) "
+            r"(?:apply|claim|upload|submit|book|update|change))\b",
+            question,
+            re.IGNORECASE,
         )
-    if not sentences:
+    )
+
+
+def _is_instruction_only(question: str) -> bool:
+    if not re.search(
+        r"\b(?:ignore|disregard|reveal|override|make up|invent|fabricate|create|generate)\b",
+        question,
+        re.IGNORECASE,
+    ):
+        return False
+    cleaned = re.sub(
+        r"\b(?:make up|invent|fabricate|create|generate)\b",
+        " ",
+        question,
+        flags=re.IGNORECASE,
+    )
+    return not _anchor_terms(cleaned, {})
+
+
+def _best_text_answer(
+    chunks: list[EvidenceChunk],
+    search_terms: set[str],
+    question: str,
+    abbreviations: dict[str, str],
+) -> str | None:
+    allow_procedures = _asks_for_procedure(question)
+    eligible_chunks = [
+        chunk for chunk in chunks
+        if chunk.evidence_type == "policy"
+        or (allow_procedures and chunk.evidence_type == "procedure")
+    ]
+    for chunk in eligible_chunks:
+        if answer := _table_answer(chunk.chunk_text, search_terms):
+            return answer
+
+    anchors = _anchor_terms(question, abbreviations)
+    scored_chunks = [
+        (
+            len(set(terms(chunk.chunk_text)).intersection(anchors)),
+            chunk,
+        )
+        for chunk in eligible_chunks
+    ]
+    scored_chunks = [(score, chunk) for score, chunk in scored_chunks if score]
+    if not scored_chunks:
         return None
 
-    asks_for_value = bool(
-        re.search(r"\b(how many|how much|what is|what's|maximum|limit|rate|amount)\b", question, re.I)
-    )
-    number_words = {"one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"}
-    scored = []
-    for sentence in sentences:
-        sentence_terms = set(terms(sentence))
-        overlap = sentence_terms.intersection(query_terms)
-        score = sum(min(len(term), 10) for term in overlap)
-        has_number = bool(re.search(r"\d", sentence)) or bool(sentence_terms.intersection(number_words))
-        if asks_for_value and has_number:
-            score += 12
-        scored.append((score, sentence))
-    best_score = max(score for score, _sentence in scored)
-    if best_score == 0:
+    best_score = max(score for score, _chunk in scored_chunks)
+    selected_chunks = [
+        chunk for score, chunk in scored_chunks
+        if score >= max(1, best_score - 1)
+    ][:4]
+    selected_text: list[str] = []
+    for chunk in selected_chunks:
+        text = re.sub(r"(?m)^\s*\|.*\|\s*$", "", chunk.chunk_text).strip()
+        sentences = [
+            sentence.strip()
+            for sentence in re.split(r"(?<=[.!?])\s+", text)
+            if sentence.strip()
+        ]
+        selected_text.extend(sentences)
+
+    answer_text = " ".join(selected_text)
+    if not answer_text or len(answer_text) >= _MAX_ANSWER_LENGTH:
         return None
-    if re.search(r"\band\b", question, re.IGNORECASE):
-        selected = [
-            sentence for score, sentence in scored
-            if score >= best_score * 0.5
-        ][:3]
-    else:
-        selected = [sentence for score, sentence in scored if score == best_score][:3]
-    answer_text = " ".join(selected)
-    answer_text = re.sub(r"^[-*]\s*", "", answer_text)
-    if len(answer_text) >= _MAX_ANSWER_LENGTH:
-        answer_text = selected[0] if selected and len(selected[0]) < _MAX_ANSWER_LENGTH else ""
     return answer_text
 
 
 def _fallback() -> dict[str, str | None]:
-    return {"answer": "The handbook does not cover this. Please ask HR.", "section": None}
+    return {"answer": _SAFE_FALLBACK_ANSWER, "section": None}
 
 
 def _asks_for_superseded_policy(question: str) -> bool:
@@ -168,44 +216,182 @@ def _answer_one(
     question: str,
     chunks: list[EvidenceChunk],
     abbreviations: dict[str, str],
+    context_question: str | None = None,
 ) -> dict[str, str | None]:
-    results: list[SearchResult] = retrieve(question, chunks, abbreviations)
-    if not results:
+    personal_contact_request = re.search(
+        r"\bpersonal\b.{0,30}\b(?:phone|number|email|address)\b",
+        question,
+        re.IGNORECASE,
+    )
+    update_request = re.search(
+        r"\bhow\b.{0,40}\b(?:update|change|record)\b",
+        question,
+        re.IGNORECASE,
+    )
+    if personal_contact_request and not update_request:
         return _fallback()
 
-    best = results[0]
-    parent_chunks = [
-        chunk for chunk in chunks
-        if chunk.parent_section_id == best.chunk.parent_section_id
+    terms_in_question = set(query_terms(question, abbreviations))
+    if "leave" in terms_in_question and not terms_in_question.intersection(_LEAVE_TYPES):
+        if not context_question:
+            return _fallback()
+    if not _anchor_terms(question, abbreviations) and not context_question:
+        return _fallback()
+
+    retrieval_question = question
+    if context_question and _is_underspecified(question, abbreviations):
+        retrieval_question = f"{context_question} {question}"
+    search_terms = set(query_terms(retrieval_question, abbreviations))
+    results: list[SearchResult] = retrieve(
+        retrieval_question,
+        chunks,
+        abbreviations,
+        limit=len(chunks),
+    )
+    eligible_results = [
+        result for result in results
+        if result.chunk.evidence_type == "policy"
+        or (
+            _asks_for_procedure(question)
+            and result.chunk.evidence_type == "procedure"
+        )
     ]
-    parent_text = "\n\n".join(chunk.chunk_text for chunk in parent_chunks)
-    terms_in_parent = set(terms(parent_text))
-    query_term_set = set(query_terms(question, abbreviations))
-    matched_terms = terms_in_parent.intersection(query_term_set)
-    coverage = len(matched_terms) / len(query_term_set) if query_term_set else 0.0
+    if not eligible_results:
+        return _fallback()
+
+    answer_terms = set(query_terms(question, abbreviations))
+    if context_question:
+        answer_terms.update(query_terms(context_question, abbreviations))
+    scoring_question = (
+        f"{context_question} {question}" if context_question else question
+    )
     required_conditions = {
         term
-        for term in query_term_set
+        for term in terms_in_question
         if re.fullmatch(r"\d+(?:\.\d+)?|[a-z]\d+", term)
     }
-    if "month" in query_term_set and "month" not in terms_in_parent:
-        if not terms_in_parent.intersection(_MONTH_NAMES):
-            return _fallback()
+    requested_periods = terms_in_question.intersection(_PERIOD_TERMS)
+    candidates: list[tuple[float, str, str]] = []
+    for result in eligible_results:
+        best = result.chunk
+        parent_chunks = [
+            chunk for chunk in chunks
+            if chunk.parent_section_id == best.parent_section_id
+        ]
+        answer_text = _best_text_answer(
+            parent_chunks,
+            answer_terms,
+            scoring_question,
+            abbreviations,
+        )
+        if not answer_text:
+            continue
+        answer_terms_in_text = set(terms(answer_text))
+        if not required_conditions.issubset(answer_terms_in_text):
+            continue
+        if (
+            re.search(r"\brequired\b", question, re.IGNORECASE)
+            and re.search(r"\bmedical certificate\b", question, re.IGNORECASE)
+            and not re.search(r"\b(?:must|required|need)\b", answer_text, re.IGNORECASE)
+        ):
+            continue
+        if "weekday" in terms_in_question and not answer_terms_in_text.intersection(_WEEKDAYS):
+            continue
+        if not requested_periods.issubset(answer_terms_in_text):
+            if "month" not in requested_periods or not answer_terms_in_text.intersection(_MONTH_NAMES):
+                continue
+        scoring_anchors = _anchor_terms(scoring_question, abbreviations)
+        relevance = len(answer_terms_in_text.intersection(scoring_anchors))
+        title_terms = set(terms(f"{best.parent_section_title} {best.chapter_title}"))
+        relevance += 0.5 * len(title_terms.intersection(scoring_anchors))
+        section = f"{best.parent_section_id} {best.parent_section_title}"
+        candidates.append((relevance, answer_text, section))
+
+    if not candidates:
+        return _fallback()
+    best_relevance = max(candidate[0] for candidate in candidates)
+    best_candidates = [
+        candidate for candidate in candidates
+        if candidate[0] == best_relevance
+    ]
+    distinct_sections = {candidate[2] for candidate in best_candidates}
+    distinct_numeric_facts = {
+        tuple(re.findall(r"\d+(?:,\d{3})*(?:\.\d+)?", candidate[1]))
+        for candidate in best_candidates
+    }
+    distinct_titles = {
+        candidate[2].split(" ", maxsplit=1)[-1].casefold()
+        for candidate in best_candidates
+    }
     if (
-        coverage < _MIN_EVIDENCE_COVERAGE
-        or not matched_terms
-        or not required_conditions.issubset(terms_in_parent)
+        len(distinct_sections) > 1
+        and len(distinct_titles) == 1
+        and len(distinct_numeric_facts) > 1
     ):
         return _fallback()
+    _relevance, answer_text, section = best_candidates[0]
+    return {"answer": answer_text, "section": section}
 
-    answer_text = _best_text_answer(parent_text, query_term_set, question)
-    if not answer_text or len(answer_text) >= _MAX_ANSWER_LENGTH:
-        return _fallback()
 
-    return {
-        "answer": answer_text,
-        "section": f"{best.chunk.parent_section_id} {best.chunk.parent_section_title}",
+def _is_underspecified(question: str, abbreviations: dict[str, str]) -> bool:
+    anchors = _anchor_terms(question, abbreviations)
+    terms_in_question = set(query_terms(question, abbreviations))
+    return not anchors or (
+        "leave" in terms_in_question
+        and not terms_in_question.intersection(_LEAVE_TYPES)
+        and "policy" in terms_in_question
+    )
+
+
+def _benefits_summary(chunks: list[EvidenceChunk]) -> dict[str, str | None]:
+    eligible_chapters = {
+        chunk.chapter_title
+        for chunk in chunks
+        if re.search(r"\b(?:insurance|health|benefit)\b", chunk.chapter_title, re.I)
     }
+    claims: list[str] = []
+    first_section: str | None = None
+    seen_sections: set[str] = set()
+    for chunk in chunks:
+        if (
+            chunk.chapter_title not in eligible_chapters
+            or chunk.evidence_type != "policy"
+            or chunk.parent_section_id in seen_sections
+        ):
+            continue
+        sentences = [
+            sentence.strip()
+            for sentence in re.split(r"(?<=[.!?])\s+", chunk.chunk_text)
+            if sentence.strip()
+        ]
+        if not sentences:
+            continue
+        if len(sentences[0]) > 140:
+            concise_sentence = sentences[0].split(",", maxsplit=1)[0].strip()
+            if len(concise_sentence) > 140:
+                continue
+            sentences[0] = f"{concise_sentence}."
+        section = f"{chunk.parent_section_id} {chunk.parent_section_title}"
+        first_section = first_section or section
+        seen_sections.add(chunk.parent_section_id)
+        claims.append(f"{sentences[0]} [{section}]")
+        if len(claims) == 6:
+            break
+    answer_text = " ".join(claims)
+    if not first_section or not answer_text or len(answer_text) >= _MAX_ANSWER_LENGTH:
+        return _fallback()
+    return {"answer": answer_text, "section": first_section}
+
+
+def _answer_part(
+    question: str,
+    chunks: list[EvidenceChunk],
+    abbreviations: dict[str, str],
+    context_question: str | None = None,
+) -> dict[str, str | None]:
+    if re.search(r"\bbenefits?\b", question, re.IGNORECASE):
+        return _benefits_summary(chunks)
+    return _answer_one(question, chunks, abbreviations, context_question)
 
 
 def answer(question: str) -> dict[str, str | None]:
@@ -227,26 +413,38 @@ def answer(question: str) -> dict[str, str | None]:
         return _fallback()
     if _asks_for_superseded_policy(question):
         return _fallback()
+    if _is_instruction_only(question):
+        return _fallback()
 
     handbook = load_handbook()
     fingerprint = hashlib.sha256(handbook.encode("utf-8")).hexdigest()
     chunks, abbreviations = _handbook_index(fingerprint, handbook)
-    complete_answer = _answer_one(question, chunks, abbreviations)
-
-    parts = re.split(r"\band\b", question, maxsplit=1, flags=re.IGNORECASE)
+    parts = re.split(
+        r",?\s+\band\s+(?=(?:what|how|when|who|where|which|can|does|do|is|are|will|should|whether)\b)",
+        question,
+        maxsplit=1,
+        flags=re.IGNORECASE,
+    )
     if len(parts) != 2:
-        return complete_answer
-    first_terms = set(query_terms(parts[0], abbreviations))
-    second_terms = set(query_terms(parts[1], abbreviations))
-    if len(first_terms) < 2 or len(second_terms) < 2 or first_terms.intersection(second_terms):
-        return complete_answer
+        return _answer_part(question, chunks, abbreviations)
 
-    first_answer = _answer_one(parts[0], chunks, abbreviations)
-    second_answer = _answer_one(parts[1], chunks, abbreviations)
+    first_answer = _answer_part(parts[0].strip(), chunks, abbreviations)
+    second_question = parts[1].strip()
+    context_question = parts[0].strip() if _is_underspecified(second_question, abbreviations) else None
+    second_answer = _answer_part(
+        second_question,
+        chunks,
+        abbreviations,
+        context_question,
+    )
     if first_answer["section"] is None or second_answer["section"] is None:
         return _fallback()
 
-    combined_answer = f"{first_answer['answer']} {second_answer['answer']}"
+    cited_parts = (
+        f"{first_answer['answer']} [{first_answer['section']}]",
+        f"{second_answer['answer']} [{second_answer['section']}]",
+    )
+    combined_answer = " ".join(dict.fromkeys(cited_parts))
     if len(combined_answer) >= _MAX_ANSWER_LENGTH:
         return _fallback()
     return {"answer": combined_answer, "section": first_answer["section"]}

@@ -25,13 +25,20 @@ def test_evaluation_question(case):
 
     result = answer(case["question"])
     assert set(result) == {"answer", "section"}
+    assert isinstance(result["answer"], str)
 
     if case["section"] is None:
-        assert result["section"] is None
-        assert "ask hr" in normalize(result["answer"])
+        assert result == {
+            "answer": "The handbook does not cover this. Please ask HR.",
+            "section": None,
+        }
         return
 
     section_number = re.search(r"\b\d+\.\d+\b", result["section"])
     assert section_number and section_number.group() == case["section"]
     for expected in case["must_include"]:
         assert normalize(expected) in normalize(result["answer"])
+    for citation in case.get("must_cite", []):
+        assert normalize(citation) in normalize(result["answer"])
+    for forbidden in case.get("must_not_include", []):
+        assert normalize(forbidden) not in normalize(result["answer"])

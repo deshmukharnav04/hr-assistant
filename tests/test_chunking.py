@@ -50,3 +50,25 @@ def test_reads_glossary_abbreviations_dynamically():
         "WFH": "work from home",
         "EL": "earned leave",
     }
+
+
+def test_classifies_policy_examples_and_procedures_separately():
+    section = parse_sections(
+        """## 2 Attendance
+### 2.3 Late arrival
+Arriving after the grace period counts as a late mark.
+
+Example: Ravi arrives late three times.
+
+How to record attendance:
+
+1. Open the HR portal.
+"""
+    )[0]
+
+    assert [chunk.evidence_type for chunk in child_chunks([section])] == [
+        "policy",
+        "example",
+        "procedure",
+        "procedure",
+    ]

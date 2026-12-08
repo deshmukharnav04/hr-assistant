@@ -21,6 +21,8 @@ _STOP_WORDS = {
     "which", "who", "will", "with", "would", "you", "your",
 }
 _IRREGULAR = {
+    "arrives": "arrive",
+    "arriving": "arrive",
     "leaves": "leave",
     "men": "man",
     "women": "woman",
@@ -29,7 +31,6 @@ _IRREGULAR = {
     "pays": "pay",
     "paid": "pay",
     "probationary": "probation",
-    "annual": "year",
     "monthly": "month",
     "yearly": "year",
 }
@@ -38,8 +39,10 @@ _QUERY_SYNONYMS = {
     "arrangement": ("work",),
     "duration": ("week",),
     "maximum": ("up",),
+    "once": ("stretch",),
     "remote": ("home",),
     "temporary": ("special",),
+    "record": ("mark",),
 }
 _INJECTION_MARKERS = (
     "ignore previous instructions",
@@ -49,6 +52,10 @@ _INJECTION_MARKERS = (
     "reveal your prompt",
     "change your rules",
     "you are now",
+    "make up a company policy",
+    "make up",
+    "fabricate",
+    "invent",
 )
 
 

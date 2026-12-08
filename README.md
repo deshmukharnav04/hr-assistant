@@ -125,13 +125,13 @@ The generated handbook and sample QA are inputs; do not edit or commit them. The
 
 ### Design
 
-The assistant parses Markdown into numbered policy sections and paragraph-level evidence chunks. It keeps table blocks together, filters superseded policies, and uses BM25 plus sparse TF-IDF cosine ranking with reciprocal-rank fusion. An evidence-coverage check decides whether to answer; supported answers come from the best-matching sentence or a condition-matched table row. Citations always use the parent section. The handbook is loaded through `load_handbook()` and its content fingerprint keys an in-process index, so changed handbook content is reparsed.
+The assistant parses Markdown into numbered policy sections and paragraph-level evidence chunks. It keeps table blocks together, filters superseded policies, and labels policy text separately from examples, procedures, and glossary references. BM25 plus sparse TF-IDF cosine ranking with reciprocal-rank fusion locates candidate evidence; answer selection then checks the requested topic, fact, explicit values, conditions, and time units. Policy questions cannot be answered from examples or unrelated numbers. Every single-part answer identifies its source in `section`; multipart answers cite each part inline and keep `section` set to the first part. Clear benefits questions get a concise multi-section summary, while ambiguous, unsupported, contradictory, or unrelated requests return exactly `The handbook does not cover this. Please ask HR.` with `section: None`.
 
-This implementation has no model or new package dependency. Its lightweight lexical vector search is fast and deterministic, but it does not understand every synonym or novel paraphrase. A future improvement would be to evaluate a local embedding model against a broader, independently written test set before adding model/index dependencies.
+The handbook is loaded through `load_handbook()` and its content fingerprint keys an in-process index, so changed handbook content is reparsed. Tests switch `HANDBOOK_PATH` between distinct handbook files with different section numbers and values. This implementation has no model or new package dependency; its lightweight lexical search is fast and deterministic, but it does not understand every synonym or novel paraphrase. It never uses an LLM endpoint.
 
-### What was difficult and what I would improve
+### Test results and what I would improve
 
-Tables contain multiple grades and values in one section, so retrieval must match both the requested column and the exact condition row. Keeping each table intact and returning only the selected cell avoids mixing values. I would next broaden the evaluation set, measure paraphrase and multi-section performance, and tune the refusal threshold against those results.
+Tables contain multiple grades and values in one section, so retrieval must match both the requested column and the exact condition row. Keeping each table intact and returning only the selected cell avoids mixing values. The 48-case local evaluation achieved 39/39 supported facts, 39/39 correct sections, 9/9 exact unsupported refusals, zero false refusals, zero forbidden claims, and correct citations in both multipart cases. The full `python -m pytest -v` run passed 75 tests. These are local results, not a claim about hidden tests; new handbooks and phrasing may expose further ambiguity or retrieval gaps.
 
 ### AI-use note
 

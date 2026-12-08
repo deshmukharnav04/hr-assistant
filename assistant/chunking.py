@@ -31,6 +31,7 @@ class EvidenceChunk:
     chunk_text: str
     policy_status: str
     child_index: int
+    evidence_type: str
 
 
 def parse_sections(markdown: str) -> list[PolicySection]:
@@ -131,6 +132,14 @@ def child_chunks(
             pieces.extend(_split_long_paragraph(block, max_words))
 
         for child_index, text in enumerate(pieces):
+            if re.search(r"\b(?:abbreviations|glossary)\b", section.title, re.IGNORECASE):
+                evidence_type = "reference"
+            elif re.search(r"\bExample\s*:", text, re.IGNORECASE):
+                evidence_type = "example"
+            elif re.match(r"^(?:How to\b|\d+\.\s+)", text, re.IGNORECASE):
+                evidence_type = "procedure"
+            else:
+                evidence_type = "policy"
             chunks.append(
                 EvidenceChunk(
                     parent_section_id=section.section_id,
@@ -140,6 +149,7 @@ def child_chunks(
                     chunk_text=text,
                     policy_status=section.policy_status,
                     child_index=child_index,
+                    evidence_type=evidence_type,
                 )
             )
     return chunks
