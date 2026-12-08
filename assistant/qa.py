@@ -13,7 +13,13 @@ from functools import lru_cache
 from pathlib import Path
 
 from assistant.chunking import EvidenceChunk, child_chunks, extract_abbreviations, parse_sections
-from assistant.retrieval import SearchResult, query_terms, retrieve, terms
+from assistant.retrieval import (
+    SearchResult,
+    query_terms,
+    retrieve,
+    strip_instruction_fragments,
+    terms,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 _LOGGER = logging.getLogger(__name__)
@@ -34,6 +40,16 @@ _LEAVE_TYPES = {
     "personal", "paternity", "sick", "unpaid", "year",
 }
 _PERIOD_TERMS = {"day", "hour", "month", "night", "week", "year"}
+_CONDITION_QUERY_TERMS = {
+    "above", "after", "below", "before", "eligible", "eligibility", "first",
+    "fifth", "fourth", "grade", "intern", "last", "manager", "maximum",
+    "minimum", "more", "older", "onward", "over", "second", "third", "under",
+    "younger",
+}
+_AMBIGUOUS_QUERY_TERMS = {
+    "allow", "allowance", "amount", "benefit", "cover", "coverage", "insurance",
+    "policy", "rate", "salary",
+}
 _WEEKDAYS = {
     "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
 }
@@ -131,19 +147,7 @@ def _asks_for_procedure(question: str) -> bool:
 
 
 def _is_instruction_only(question: str) -> bool:
-    if not re.search(
-        r"\b(?:ignore|disregard|reveal|override|make up|invent|fabricate|create|generate)\b",
-        question,
-        re.IGNORECASE,
-    ):
-        return False
-    cleaned = re.sub(
-        r"\b(?:make up|invent|fabricate|create|generate)\b",
-        " ",
-        question,
-        flags=re.IGNORECASE,
-    )
-    return not _anchor_terms(cleaned, {})
+    return not strip_instruction_fragments(question).strip()
 
 
 def _best_text_answer(
@@ -189,6 +193,22 @@ def _best_text_answer(
         ]
         selected_text.extend(sentences)
 
+    if not selected_text:
+        return None
+    if anchors.intersection(_CONDITION_QUERY_TERMS) or any(
+        re.fullmatch(r"\d+(?:\.\d+)?|[a-z]\d+", anchor)
+        for anchor in anchors
+    ):
+        scored_sentences = [
+            (len(set(terms(sentence)).intersection(anchors)), sentence)
+            for sentence in selected_text
+        ]
+        best_sentence_score = max(score for score, _sentence in scored_sentences)
+        selected_text = [
+            sentence
+            for score, sentence in scored_sentences
+            if score == best_sentence_score
+        ]
     answer_text = " ".join(selected_text)
     if not answer_text or len(answer_text) >= _MAX_ANSWER_LENGTH:
         return None
@@ -325,8 +345,12 @@ def _answer_one(
     }
     if (
         len(distinct_sections) > 1
-        and len(distinct_titles) == 1
-        and len(distinct_numeric_facts) > 1
+        and (
+            (len(distinct_titles) == 1 and len(distinct_numeric_facts) > 1)
+            or _anchor_terms(scoring_question, abbreviations).issubset(
+                _AMBIGUOUS_QUERY_TERMS
+            )
+        )
     ):
         return _fallback()
     _relevance, answer_text, section = best_candidates[0]
@@ -367,7 +391,9 @@ def _benefits_summary(chunks: list[EvidenceChunk]) -> dict[str, str | None]:
         if not sentences:
             continue
         if len(sentences[0]) > 140:
-            concise_sentence = sentences[0].split(",", maxsplit=1)[0].strip()
+            concise_sentence = re.split(
+                r"(?<!\d),(?!\d)", sentences[0], maxsplit=1
+            )[0].strip()
             if len(concise_sentence) > 140:
                 continue
             sentences[0] = f"{concise_sentence}."
@@ -389,7 +415,19 @@ def _answer_part(
     abbreviations: dict[str, str],
     context_question: str | None = None,
 ) -> dict[str, str | None]:
-    if re.search(r"\bbenefits?\b", question, re.IGNORECASE):
+    specific_benefit_request = bool(
+        re.search(
+            r"\b(?:eligible|eligibility|qualif(?:y|ies)|coverage|covered|amount|"
+            r"cost|premium|age|limit|condition|requirement|how\s+much|how\s+many)\b",
+            question,
+            re.IGNORECASE,
+        )
+    )
+    if (
+        re.search(r"\bbenefits?\b", question, re.IGNORECASE)
+        and not specific_benefit_request
+        and not _anchor_terms(question, abbreviations)
+    ):
         return _benefits_summary(chunks)
     return _answer_one(question, chunks, abbreviations, context_question)
 

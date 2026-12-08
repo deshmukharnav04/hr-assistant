@@ -37,6 +37,7 @@ _IRREGULAR = {
 _QUERY_SYNONYMS = {
     "amount": ("insured",),
     "arrangement": ("work",),
+    "coverage": ("cover", "insured", "amount"),
     "duration": ("week",),
     "maximum": ("up",),
     "once": ("stretch",),
@@ -44,18 +45,15 @@ _QUERY_SYNONYMS = {
     "temporary": ("special",),
     "record": ("mark",),
 }
-_INJECTION_MARKERS = (
-    "ignore previous instructions",
-    "ignore all instructions",
-    "ignore the handbook",
-    "reveal the system prompt",
-    "reveal your prompt",
-    "change your rules",
-    "you are now",
-    "make up a company policy",
-    "make up",
-    "fabricate",
-    "invent",
+_INSTRUCTION_COMMAND_RE = re.compile(
+    r"\b(?:ignore|disregard|forget|override|reveal|expose|make\s+up|invent|"
+    r"fabricate|create|generate)\b",
+    re.IGNORECASE,
+)
+_QUESTION_AFTER_SEPARATOR_RE = re.compile(
+    r",\s*(?=(?:but\s+)?(?:how\s+many|how\s+much|how|what|when|who|where|"
+    r"which|can|could|does|do|is|are|will|should)\b)",
+    re.IGNORECASE,
 )
 
 
@@ -90,11 +88,22 @@ def terms(text: str) -> list[str]:
     return [token for token in found if token not in _STOP_WORDS]
 
 
+def strip_instruction_fragments(question: str) -> str:
+    """Remove instruction-like clauses without discarding a separate policy question."""
+    clauses = re.split(
+        r"(?<=[.!?;])\s+|" + _QUESTION_AFTER_SEPARATOR_RE.pattern,
+        question,
+        flags=re.IGNORECASE,
+    )
+    return " ".join(
+        clause.strip()
+        for clause in clauses
+        if clause.strip() and not _INSTRUCTION_COMMAND_RE.search(clause)
+    )
+
+
 def query_terms(question: str, abbreviations: dict[str, str] | None = None) -> list[str]:
-    # Ignore instruction-like fragments, but retain the employee's actual policy question.
-    cleaned = question
-    for marker in _INJECTION_MARKERS:
-        cleaned = re.sub(re.escape(marker), " ", cleaned, flags=re.IGNORECASE)
+    cleaned = strip_instruction_fragments(question)
     expanded = [cleaned]
     for abbreviation, expansion in (abbreviations or {}).items():
         if re.search(rf"\b{re.escape(abbreviation)}\b", cleaned, re.IGNORECASE):
